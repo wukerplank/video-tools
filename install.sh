@@ -174,7 +174,7 @@ if [ -f "$CONFIG_DIR/config.yml" ]; then
 else
   mkdir -p "$CONFIG_DIR"
   cp "$SOURCE_DIR/config.example.yml" "$CONFIG_DIR/config.yml"
-  info "Wrote $CONFIG_DIR/config.yml — set input_dir and output_dir before using video-batch"
+  info "Wrote $CONFIG_DIR/config.yml (optional settings for video-batch)"
 fi
 
 # cron's log redirect (see README) needs this folder to exist up front.
@@ -198,4 +198,4 @@ echo
 bold "Done."
 echo "Try:  video-converter --help"
 echo "      tomp4              # prints usage"
-echo "      video-batch --dry-run -v"
+echo "      video-batch --help"

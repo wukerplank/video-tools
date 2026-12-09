@@ -30,7 +30,7 @@ cd video-tools
 ./install.sh
 ```
 
-This places thin wrappers at `~/.local/bin/video-converter`, `~/.local/bin/tomp4` and `~/.local/bin/video-batch`, writes a commented `~/.config/video-tools/config.yml` if there is none, and unpacks the Ruby payload + vendored gems under `~/.local/share/video-tools/`. Gems are installed into `vendor/bundle/` inside the share dir — nothing pollutes your system gem path.
+This places thin wrappers at `~/.local/bin/video-converter`, `~/.local/bin/tomp4` and `~/.local/bin/video-batch`, writes a commented `~/.config/video-tools/config.yml` (optional video-batch settings) if there is none, and unpacks the Ruby payload + vendored gems under `~/.local/share/video-tools/`. Gems are installed into `vendor/bundle/` inside the share dir — nothing pollutes your system gem path.
 
 Override the prefix with:
 
@@ -82,21 +82,23 @@ Runs can take days. The report and its `run.json` are saved after every step; if
 
 ### Setup
 
-Set `input_dir` and `output_dir` in `~/.config/video-tools/config.yml`, then check what it would do:
+Pass the NAS folder to watch with `-i` and the output folder with `-o`, and check what it would do:
 
 ```sh
-video-batch --dry-run -v
+video-batch -i /Volumes/downloads -o /Volumes/media/Movies --dry-run -v
 ```
+
+Everything else has defaults; to change them, edit `~/.config/video-tools/config.yml` or pass the matching flag.
 
 Add it to your crontab (`crontab -e`), e.g. every 10 minutes:
 
 ```
-*/10 * * * * $HOME/.local/bin/video-batch >> $HOME/.local/state/video-tools/batch.log 2>&1
+*/10 * * * * $HOME/.local/bin/video-batch -i /Volumes/downloads -o /Volumes/media/Movies >> $HOME/.local/state/video-tools/batch.log 2>&1
 ```
 
 On macOS, cron needs **Full Disk Access** to read network volumes under `/Volumes`: System Settings → Privacy & Security → Full Disk Access → add `/usr/sbin/cron` (press ⌘⇧G in the file picker to type the path).
 
-`video-batch --help` lists all options; every config setting can also be passed as a flag.
+`video-batch --help` lists all options.
 
 ## Tests
 

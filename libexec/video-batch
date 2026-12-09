@@ -12,12 +12,12 @@ require 'slop'
 require File.expand_path('../lib/video_tools', SCRIPT_DIR)
 
 opts = Slop.parse do |o|
-  o.banner = "Usage: video-batch [options]\n\n" \
+  o.banner = "Usage: video-batch -i <input dir> -o <output dir> [options]\n\n" \
              'Converts single-video folders from a NAS input folder to HEVC MP4, then deletes the source folder.'
 
   o.string '-c', '--config', "YAML config file (default: #{VideoTools::Config::DEFAULT_PATH})"
-  o.string '-i', '--input', 'NAS folder to watch, e.g. /Volumes/downloads (config: input_dir)'
-  o.string '-o', '--output', 'Folder for the converted .mp4 files (config: output_dir)'
+  o.string '-i', '--input', 'Required: NAS folder to watch, e.g. /Volumes/downloads'
+  o.string '-o', '--output', 'Required: folder for the converted .mp4 files'
   o.string '-r', '--reports-dir', 'Local folder for HTML reports (config: reports_dir)'
   o.string '--state-file', 'Ledger of skipped/failed folders (config: state_file)'
   o.string '--lock-file', 'Local lock file; never on SMB (config: lock_file)'

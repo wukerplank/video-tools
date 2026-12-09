@@ -1,10 +1,6 @@
-# video-batch configuration. Command-line flags override these values.
-# Run `video-batch --dry-run -v` after editing to see what it would do.
-
-# Required: the NAS folder to watch (one subfolder per download) ...
-# input_dir: /Volumes/downloads
-# ... and the flat folder the converted .mp4 files go to.
-# output_dir: /Volumes/media/Movies
+# video-batch configuration. Every setting is optional; command-line flags
+# override these values. The input and output folders are always given on the
+# command line:  video-batch -i /Volumes/downloads -o /Volumes/media/Movies
 
 # Local folders on this Mac (never put the lock file on a network share).
 # reports_dir: ~/.local/share/video-tools/reports
