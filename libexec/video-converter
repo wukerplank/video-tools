@@ -13,7 +13,7 @@ require 'slop'
 require 'streamio-ffmpeg'
 
 class VideoConverter
-  VIDEO_EXTENSIONS = %w[.mp4 .avi .mov .mkv .wmv .flv .webm .m4v .3gp .ogv .mpg .mpeg, .divx]
+  VIDEO_EXTENSIONS = %w[.mp4 .avi .mov .mkv .wmv .flv .webm .m4v .3gp .ogv .mpg .mpeg .divx]
   HEVC_CODECS = %w[hevc h265 x265 hevc_videotoolbox]
 
   def initialize(directory, options = {})
@@ -24,6 +24,8 @@ class VideoConverter
   def process_directory
     puts "Processing directory: #{@directory}"
 
+    sweep_stale_partials
+
     video_files = find_video_files
     puts "Found #{video_files.length} video files"
 
@@ -33,6 +35,19 @@ class VideoConverter
   end
 
   private
+
+  # Leftover ".<name>.partial-<pid>" files from a previous crashed run are never
+  # valid inputs and never the original; remove them so reruns start clean.
+  def sweep_stale_partials
+    pattern = @options[:recursive] ? '**/.*.partial-*' : '.*.partial-*'
+    @directory.glob(pattern, File::FNM_DOTMATCH).each do |p|
+      next unless p.file?
+      puts "Removing stale partial from a previous run: #{p}"
+      p.delete
+    end
+  rescue => e
+    puts "Warning: could not sweep stale partials: #{e.message}"
+  end
 
   def find_video_files
     return [] unless @directory.exist? && @directory.directory?
@@ -140,6 +155,73 @@ class VideoConverter
     true
   end
 
+  MAX_NAS_ATTEMPTS = 3
+
+  # Moves the locally-transcoded file (source_temp, on fast local storage) onto
+  # the destination filesystem safely, even when that destination is a flaky
+  # network mount (AFP/SMB) whose flush/close can fail with EINVAL.
+  #
+  # Strategy: copy into a sibling ".partial-<pid>" file *on the destination*, then
+  # verify it actually landed intact, then promote with a same-filesystem rename
+  # (atomic, no data streaming, so it cannot half-write). The original is only
+  # ever removed/overwritten once a verified good copy exists on the destination.
+  # Any failure returns false with the original left completely untouched.
+  def promote_to_destination(source_temp, target_path, delete_original:)
+    staging_path = target_path.dirname / ".#{target_path.basename}.partial-#{Process.pid}"
+
+    attempts = 0
+    begin
+      attempts += 1
+      staging_path.delete if staging_path.exist?
+      FileUtils.cp(source_temp.to_s, staging_path.to_s)
+
+      unless staged_file_ok?(staging_path, source_temp)
+        raise "staged copy did not land intact on destination"
+      end
+    rescue => e
+      if attempts < MAX_NAS_ATTEMPTS
+        puts "    Destination write attempt #{attempts} failed (#{e.message}) - retrying..."
+        sleep(2**attempts)
+        retry
+      end
+      puts "  Destination write failed after #{attempts} attempts (#{e.message}) - original left untouched, skipping"
+      staging_path.delete if staging_path.exist?
+      return false
+    end
+
+    # Same-filesystem rename: atomic, and the only step that touches the target.
+    File.rename(staging_path.to_s, target_path.to_s)
+    delete_original.delete if delete_original && delete_original.exist? && delete_original != target_path
+    true
+  rescue => e
+    puts "  Promotion failed (#{e.message}) - original left untouched, skipping"
+    staging_path.delete if staging_path.exist?
+    false
+  end
+
+  # Confirms a file copied to a (possibly flaky) network destination is complete:
+  # exact byte-for-byte size match with the source, plus a metadata read-back so a
+  # truncated/corrupt flush is caught before we promote it over the original.
+  def staged_file_ok?(staging_path, source_temp)
+    return false unless staging_path.exist?
+
+    if staging_path.size != source_temp.size
+      puts "    Staged file size mismatch (#{source_temp.size} -> #{staging_path.size} bytes)"
+      return false
+    end
+
+    movie = FFMPEG::Movie.new(staging_path.to_s)
+    if movie.duration.nil? || movie.duration <= 0
+      puts "    Staged file is not a readable video"
+      return false
+    end
+
+    true
+  rescue => e
+    puts "    Staged-file verification error: #{e.message}"
+    false
+  end
+
   def convert_with_tomp4(file_path, source_info)
     tomp4_script = Pathname.new(SCRIPT_DIR) / "tomp4"
 
@@ -186,17 +268,23 @@ class VideoConverter
               converted_info[:filesize] = original_size
             elsif validate_converted_file(file_path, temp_output_path, source_info, converted_info)
               target_path = file_path.sub_ext('.mp4')
-              FileUtils.mv(temp_output_path, target_path)
-              file_path.delete if file_path.exist? && file_path != target_path
-              converted_info[:filename] = target_path.basename.to_s
-              converted_info[:filesize] = target_path.size
-              puts "  Replaced original with converted file: #{target_path.basename}"
+              if promote_to_destination(temp_output_path, target_path, delete_original: file_path)
+                converted_info[:filename] = target_path.basename.to_s
+                converted_info[:filesize] = target_path.size
+                puts "  Replaced original with converted file: #{target_path.basename}"
+              else
+                # Destination write failed; original is untouched. Report as a
+                # no-op for this file and move on.
+                converted_info[:filename] = file_path.basename.to_s
+                converted_info[:filesize] = original_size
+              end
             else
               final_output_path = file_path.sub_ext('.converted.mp4')
-              FileUtils.mv(temp_output_path, final_output_path)
-              converted_info[:filename] = final_output_path.basename.to_s
-              converted_info[:filesize] = final_output_path.size
-              puts "  Validation failed - kept converted file as: #{final_output_path.basename}"
+              if promote_to_destination(temp_output_path, final_output_path, delete_original: nil)
+                converted_info[:filename] = final_output_path.basename.to_s
+                converted_info[:filesize] = final_output_path.size
+                puts "  Validation failed - kept converted file as: #{final_output_path.basename}"
+              end
             end
           end
 
