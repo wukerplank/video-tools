@@ -44,7 +44,7 @@ module VideoTools
         end
         finish
         @stop_reason ? 1 : 0
-      rescue MountCheck::Error, Tools::Missing => e
+      rescue MountCheck::Error, Tools::Missing, HandBrake::PresetError => e
         @log.puts "Error: #{e.message}"
         1
       ensure
@@ -58,7 +58,7 @@ module VideoTools
       MountCheck.verify!(@config.input_dir)
       MountCheck.verify!(@config.output_dir)
       %i[handbrake ffmpeg ffprobe].each { |tool| Tools.require!(tool) }
-      raise Tools::Missing, "HandBrake presets not found at #{HandBrake::PRESETS_PATH}" unless File.exist?(HandBrake::PRESETS_PATH)
+      HandBrake.verify_preset!
     end
 
     # We hold the lock, so any staging dir or partial copy is from a dead run.
