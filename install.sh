@@ -9,7 +9,7 @@ set -euo pipefail
 
 PROJECT_NAME="video-tools"
 REPO_URL="https://github.com/wukerplank/video-tools.git"
-SCRIPTS=(video-converter tomp4)
+SCRIPTS=(video-converter tomp4 video-batch)
 
 PREFIX="${PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
@@ -99,6 +99,17 @@ else
   esac
 fi
 
+# 4b. Check ffprobe (required — every tool reads media metadata with it)
+if command -v ffprobe >/dev/null 2>&1; then
+  info "ffprobe ✓"
+else
+  warn "ffprobe NOT found — all three tools need it."
+  case "$PLATFORM" in
+    linux) echo "  It ships with your distro's ffmpeg package." ;;
+    macos) echo "  Homebrew's ffmpeg includes it; static builds: https://evermeet.cx/ffmpeg/ (download ffprobe too)." ;;
+  esac
+fi
+
 # 5. Check HandBrakeCLI (required for transcoding; passthrough/HEVC-remux modes still work without it)
 if command -v HandBrakeCLI >/dev/null 2>&1; then
   info "HandBrakeCLI $(HandBrakeCLI --version 2>&1 | head -n1 | awk '{print $NF}') ✓"
@@ -127,13 +138,15 @@ info "Copying files to $SHARE_DIR …"
 mkdir -p "$SHARE_DIR/libexec"
 cp -p "$SOURCE_DIR/Gemfile" "$SHARE_DIR/"
 [ -f "$SOURCE_DIR/Gemfile.lock" ] && cp -p "$SOURCE_DIR/Gemfile.lock" "$SHARE_DIR/"
-cp -p "$SOURCE_DIR/libexec/video-converter" "$SHARE_DIR/libexec/"
-cp -p "$SOURCE_DIR/libexec/tomp4"           "$SHARE_DIR/libexec/"
+for name in "${SCRIPTS[@]}"; do
+  cp -p "$SOURCE_DIR/libexec/$name" "$SHARE_DIR/libexec/"
+  chmod 755 "$SHARE_DIR/libexec/$name"
+done
 cp -p "$SOURCE_DIR/libexec/UserPresets.json" "$SHARE_DIR/libexec/"
+cp -p "$SOURCE_DIR/config.example.yml" "$SHARE_DIR/"
 # Replace lib/ wholesale so files removed upstream do not linger.
 rm -rf "$SHARE_DIR/lib"
 cp -pR "$SOURCE_DIR/lib" "$SHARE_DIR/lib"
-chmod 755 "$SHARE_DIR/libexec/video-converter" "$SHARE_DIR/libexec/tomp4"
 
 # 8. Bundle install
 info "Installing Ruby gems into $SHARE_DIR/vendor/bundle …"
@@ -154,7 +167,22 @@ done
 
 echo
 
-# 10. PATH check
+# 10. video-batch config (never overwrites an existing one)
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$PROJECT_NAME"
+if [ -f "$CONFIG_DIR/config.yml" ]; then
+  info "Keeping existing $CONFIG_DIR/config.yml"
+else
+  mkdir -p "$CONFIG_DIR"
+  cp "$SOURCE_DIR/config.example.yml" "$CONFIG_DIR/config.yml"
+  info "Wrote $CONFIG_DIR/config.yml — set input_dir and output_dir before using video-batch"
+fi
+
+# cron's log redirect (see README) needs this folder to exist up front.
+mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/$PROJECT_NAME"
+
+echo
+
+# 11. PATH check
 case ":$PATH:" in
   *":$BIN_DIR:"*)
     info "$BIN_DIR is on your PATH ✓"
@@ -170,3 +198,4 @@ echo
 bold "Done."
 echo "Try:  video-converter --help"
 echo "      tomp4              # prints usage"
+echo "      video-batch --dry-run -v"

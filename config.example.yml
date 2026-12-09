@@ -1,0 +1,18 @@
+# video-batch configuration. Command-line flags override these values.
+# Run `video-batch --dry-run -v` after editing to see what it would do.
+
+# Required: the NAS folder to watch (one subfolder per download) ...
+# input_dir: /Volumes/downloads
+# ... and the flat folder the converted .mp4 files go to.
+# output_dir: /Volumes/media/Movies
+
+# Local folders on this Mac (never put the lock file on a network share).
+# reports_dir: ~/.local/share/video-tools/reports
+# state_file: ~/.local/state/video-tools/state.json
+# lock_file: ~/.local/state/video-tools/batch.lock
+
+# Leave folders alone until all their files are at least this many minutes old.
+# min_age_minutes: 5
+
+# Open the report in Safari when a run did something.
+# open_report: true

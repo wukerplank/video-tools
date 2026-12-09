@@ -5,7 +5,7 @@ module VideoTools
   class Config
     class Error < StandardError; end
 
-    DEFAULT_PATH = '~/.config/video-tools/config.yml'.freeze
+    DEFAULT_PATH = File.join(ENV['XDG_CONFIG_HOME'] || '~/.config', 'video-tools', 'config.yml').freeze
 
     DEFAULTS = {
       'input_dir' => nil,
