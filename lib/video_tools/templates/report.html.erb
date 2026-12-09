@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>video-batch — <%= h time(data['started_at']) %></title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e3e6eb;
+          --ok:#1f8a4c; --ok2:#14808a; --warn:#b26b00; --bad:#c0392b; --gap:#7b3fb3; --busy:#2563c9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161b; --card:#1d2027; --ink:#e7e9ee; --muted:#9aa1ad; --line:#2d313a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--ink);
+         font:14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:16px; margin:0; }
+  h3 { font-size:13px; margin:18px 0 6px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .sub { color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin:0 0 16px; }
+  .stats { display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-width:120px; }
+  .stat b { display:block; font-size:18px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; color:#fff; }
+  .ok{background:var(--ok)} .ok2{background:var(--ok2)} .warn{background:var(--warn)} .bad{background:var(--bad)}
+  .gap{background:var(--gap)} .busy{background:var(--busy)} .muted{background:var(--muted)}
+  .head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  .num { color:var(--muted); font-variant-numeric:tabular-nums; }
+  .note { margin:10px 0 0; padding:8px 12px; border-left:3px solid var(--warn); background:rgba(178,107,0,.08); }
+  .note.bad { border-color:var(--bad); background:rgba(192,57,43,.08); color:inherit; }
+  .note.gap { border-color:var(--gap); background:rgba(123,63,179,.08); color:inherit; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  td.k { color:var(--muted); width:140px; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size:12px; word-break:break-all; }
+  .shots { display:grid; grid-template-columns: 60px 1fr 1fr; gap:6px 10px; align-items:center; }
+  .shots img { width:100%; border-radius:6px; cursor:zoom-in; display:block; background:#000; }
+  .shots .missing { color:var(--muted); font-size:12px; }
+  #lightbox { position:fixed; inset:0; background:rgba(0,0,0,.88); display:none; flex-direction:column;
+              align-items:center; justify-content:center; cursor:pointer; z-index:10; }
+  #lightbox img { max-width:96vw; max-height:88vh; }
+  #lightbox p { color:#fff; margin:10px 0 0; }
+</style>
+</head>
+<body>
+
+<section class="card">
+  <h1>video-batch run <%= h File.basename(journal.dir) %></h1>
+  <div class="sub">
+    Started <%= h time(data['started_at']) %>
+    · <%= data['finished_at'] ? "Finished #{h time(data['finished_at'])}" : 'Not finished (running, or crashed and waiting to be resumed)' %>
+    · Elapsed <%= h elapsed %>
+    <%- unless (data['resumed_at'] || []).empty? -%>
+    · Resumed <%= h data['resumed_at'].map { |t| time(t) }.join(', ') %>
+    <%- end -%>
+  </div>
+  <div class="stats">
+    <%- counts.each do |status, count| -%>
+    <div class="stat"><b><%= count %></b><span class="badge <%= status_class(status) %>"><%= h status_label(status) %></span></div>
+    <%- end -%>
+    <%- unless converted_items.empty? -%>
+    <%- before = converted_items.sum { |i| i.dig('source', 'size').to_i } -%>
+    <%- after = converted_items.sum { |i| i.dig('output', 'size').to_i } -%>
+    <div class="stat"><b><%= h size(before) %> → <%= h size(after) %></b>
+      <span class="sub"><%= before >= after ? "saved #{h size(before - after)}" : "grew by #{h size(after - before)}" %> (<%= h percent_change(before, after) %>)</span></div>
+    <%- end -%>
+  </div>
+</section>
+
+<%- items.each do |item| -%>
+<section class="card" id="item-<%= item['n'] %>">
+  <div class="head">
+    <span class="num">#<%= item['n'] %></span>
+    <span class="badge <%= status_class(item['status']) %>"><%= h status_label(item['status']) %></span>
+    <h2><%= h item['folder_name'] %></h2>
+    <%- if output_name(item) -%><span class="sub">→ <%= h output_name(item) %></span><%- end -%>
+  </div>
+  <div class="sub mono"><%= h item['folder'] %></div>
+
+  <%- if item['status'] == 'skipped_dolby_vision' -%>
+  <p class="note gap">This source carries Dolby Vision metadata. Converting it is a known gap in video-batch,
+    so the folder was left untouched. Use this file as a test case to extend the script.</p>
+  <%- end -%>
+  <%- if item['reason'] -%>
+  <p class="note <%= item['status'] == 'failed' ? 'bad' : '' %>"><%= h item['reason'] %></p>
+  <%- end -%>
+  <%- (item['warnings'] || []).each do |warning| -%>
+  <p class="note"><%= h warning %></p>
+  <%- end -%>
+
+  <%- if item['videos'] && item['status'] == 'skipped_multiple' -%>
+  <h3>Videos found</h3>
+  <table>
+    <%- item['videos'].each do |v| -%>
+    <tr><td class="mono"><%= h v['rel'] %></td><td><%= h size(v['size']) %></td></tr>
+    <%- end -%>
+  </table>
+  <%- end -%>
+
+  <%- if item['source'] -%>
+  <%- src = item['source']; out = item['output'] -%>
+  <h3>Media</h3>
+  <table>
+    <tr><th></th><th>Original</th><%- if out -%><th><%= h other_label(item) %></th><th>Change</th><%- end -%></tr>
+    <tr><td class="k">File</td><td class="mono"><%= h File.basename(src['path'].to_s) %></td><%- if out -%><td class="mono"><%= h File.basename(out['path'].to_s) %></td><td></td><%- end -%></tr>
+    <tr><td class="k">Duration</td><td><%= h duration(src['duration']) %></td><%- if out -%><td><%= h duration(out['duration']) %></td><td><%= src['duration'] && out['duration'] ? format('%+.1fs', out['duration'] - src['duration']) : '' %></td><%- end -%></tr>
+    <tr><td class="k">Size</td><td><%= h size(src['size']) %></td><%- if out -%><td><%= h size(out['size']) %></td><td><%= h percent_change(src['size'], out['size']) %></td><%- end -%></tr>
+    <tr><td class="k">Container</td><td><%= h src['format'] %></td><%- if out -%><td><%= h out['format'] %></td><td></td><%- end -%></tr>
+    <tr><td class="k">Video</td><td><%= h video_codec(src) %></td><%- if out -%><td><%= h video_codec(out) %></td><td></td><%- end -%></tr>
+    <tr><td class="k">Bit depth</td><td><%= h src.dig('video', 'bit_depth') || '—' %></td><%- if out -%><td><%= h out.dig('video', 'bit_depth') || '—' %></td><td></td><%- end -%></tr>
+    <tr><td class="k">Resolution</td><td><%= h resolution(src) %></td><%- if out -%><td><%= h resolution(out) %></td><td></td><%- end -%></tr>
+    <tr><td class="k">HDR / colour</td><td><%= h [src.dig('video', 'hdr'), src.dig('video', 'color')].compact.join(' · ') %></td><%- if out -%><td><%= h [out.dig('video', 'hdr'), out.dig('video', 'color')].compact.join(' · ') %></td><td></td><%- end -%></tr>
+    <tr><td class="k">Bitrate</td><td><%= h rate(src.dig('video', 'bit_rate') || src['bit_rate']) %></td><%- if out -%><td><%= h rate(out.dig('video', 'bit_rate') || out['bit_rate']) %></td><td><%= h percent_change(src.dig('video', 'bit_rate') || src['bit_rate'], out.dig('video', 'bit_rate') || out['bit_rate']) %></td><%- end -%></tr>
+    <tr><td class="k">Audio</td><td><%= h audio_list(src) %></td><%- if out -%><td><%= h audio_list(out) %></td><td><%= (out['audio'] || []).size == (src['audio'] || []).size ? '' : 'count differs' %></td><%- end -%></tr>
+    <tr><td class="k">Subtitles</td><td><%= h subtitle_list(src) %></td><%- if out -%><td><%= h subtitle_list(out) %></td><td></td><%- end -%></tr>
+  </table>
+  <%- end -%>
+
+  <%- subs = item['subtitles'] -%>
+  <%- if subs && ((subs['embedded'] || []).any? || (subs['external'] || []).any?) -%>
+  <h3>Subtitle handling</h3>
+  <table>
+    <tr><th>Source</th><th>Track / file</th><th>Language</th><th>Title</th><th>Result</th></tr>
+    <%- (subs['embedded'] || []).each do |s| -%>
+    <tr><td>embedded</td><td>#<%= s['track'] %> (<%= h s['codec'] %>)</td><td><%= h s['language'] %></td><td><%= h s['title'] %></td>
+        <td><%= s['kept'] ? 'kept' : h(s['reason']) %></td></tr>
+    <%- end -%>
+    <%- (subs['external'] || []).each do |s| -%>
+    <tr><td>external</td><td class="mono"><%= h s['file'] %></td><td><%= h s['language'] %></td><td><%= h s['title'] %></td>
+        <td><%= s['added'] ? 'added' : h("not added: #{s['reason']}") %></td></tr>
+    <%- end -%>
+  </table>
+  <%- end -%>
+
+  <%- if item['passes'] && item['passes'].any? -%>
+  <h3>Encoding</h3>
+  <table>
+    <tr><th>Pass</th><th>Encoder</th><th>RF</th><th>Denoise</th><th>Result</th><th>Size</th><th>vs. original</th><th>Time</th></tr>
+    <%- item['passes'].each do |p| -%>
+    <tr><td><%= p['number'] %></td><td>x265 10-bit, medium</td><td><%= p['rf'] %></td><td><%= p['denoise'] ? 'nlmeans medium, film' : '—' %></td>
+        <td><%= h p['status'] %><%= p['reason'] ? h(" — #{p['reason']}") : '' %></td><td><%= h size(p['size']) %></td>
+        <td><%= h percent_change(item.dig('source', 'size'), p['size']) %></td><td><%= h duration(p['seconds']) %></td></tr>
+    <%- end -%>
+  </table>
+  <%- end -%>
+
+  <%- if item['screenshots'] && item['screenshots'].any? -%>
+  <h3>Comparison (click a frame to enlarge; click again to switch original ↔ <%= h other_label(item).downcase %>)</h3>
+  <div class="shots">
+    <div></div><div class="sub">Original</div><div class="sub"><%= h other_label(item) %></div>
+    <%- item['screenshots'].each do |shot| -%>
+    <div class="num"><%= shot['pct'] %>%</div>
+    <%- %w[orig conv].each do |side| -%>
+    <%- if shot[side] -%>
+    <img loading="lazy" src="<%= h shot[side] %>" alt="<%= side %> at <%= shot['pct'] %>%"
+         data-orig="<%= h shot['orig'] %>" data-conv="<%= h shot['conv'] %>" data-side="<%= side %>"
+         data-label="<%= h other_label(item) %>">
+    <%- else -%>
+    <div class="missing">frame not available</div>
+    <%- end -%>
+    <%- end -%>
+    <%- end -%>
+  </div>
+  <%- end -%>
+</section>
+<%- end -%>
+
+<div id="lightbox"><img alt=""><p></p></div>
+<script>
+  (function () {
+    var box = document.getElementById('lightbox'), img = box.querySelector('img'), caption = box.querySelector('p');
+    var current = null, side = 'orig';
+    function show() {
+      var src = current.dataset[side];
+      if (!src) { side = side === 'orig' ? 'conv' : 'orig'; src = current.dataset[side]; }
+      img.src = src;
+      caption.textContent = (side === 'orig' ? 'Original' : current.dataset.label) + ' — click image to switch, click outside or Esc to close';
+    }
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t.matches('.shots img')) { current = t; side = t.dataset.side; show(); box.style.display = 'flex'; return; }
+      if (t === img && current) {
+        var other = side === 'orig' ? 'conv' : 'orig';
+        if (current.dataset[other]) { side = other; show(); }
+      } else if (box.contains(t)) {
+        box.style.display = 'none';
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') box.style.display = 'none';
+      if (box.style.display === 'flex' && (e.key === ' ' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault(); side = side === 'orig' ? 'conv' : 'orig'; show();
+      }
+    });
+  })();
+</script>
+</body>
+</html>

@@ -133,9 +133,13 @@ module VideoTools
       tag.nil? || tag.empty? ? 'und' : tag
     end
 
+    # MKV stores track names in "title"; MP4 (and HandBrake's --subname) in
+    # "handler_name", which otherwise holds generic values like "SoundHandler".
     def self.title(stream)
       tags = stream['tags'] || {}
-      tags['title'] || tags['handler_name']
+      handler = tags['handler_name']
+      handler = nil if handler.to_s =~ /handler\z/i
+      tags['title'] || handler
     end
 
     # Plain-data snapshot for the run journal and the report.
