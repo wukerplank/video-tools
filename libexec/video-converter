@@ -5,301 +5,8 @@ SCRIPT_DIR = File.dirname(File.realpath(__FILE__))
 ENV['BUNDLE_GEMFILE'] ||= File.expand_path('../Gemfile', SCRIPT_DIR)
 
 require 'bundler/setup'
-require 'fileutils'
-require 'pathname'
-require 'tmpdir'
-require 'open3'
 require 'slop'
-require 'streamio-ffmpeg'
-
-class VideoConverter
-  VIDEO_EXTENSIONS = %w[.mp4 .avi .mov .mkv .wmv .flv .webm .m4v .3gp .ogv .mpg .mpeg .divx]
-  HEVC_CODECS = %w[hevc h265 x265 hevc_videotoolbox]
-
-  def initialize(directory, options = {})
-    @directory = Pathname.new(directory)
-    @options = options
-  end
-
-  def process_directory
-    puts "Processing directory: #{@directory}"
-
-    sweep_stale_partials
-
-    video_files = find_video_files
-    puts "Found #{video_files.length} video files"
-
-    video_files.each do |file_path|
-      process_video_file(file_path)
-    end
-  end
-
-  private
-
-  # Leftover ".<name>.partial-<pid>" files from a previous crashed run are never
-  # valid inputs and never the original; remove them so reruns start clean.
-  def sweep_stale_partials
-    pattern = @options[:recursive] ? '**/.*.partial-*' : '.*.partial-*'
-    @directory.glob(pattern, File::FNM_DOTMATCH).each do |p|
-      next unless p.file?
-      puts "Removing stale partial from a previous run: #{p}"
-      p.delete
-    end
-  rescue => e
-    puts "Warning: could not sweep stale partials: #{e.message}"
-  end
-
-  def find_video_files
-    return [] unless @directory.exist? && @directory.directory?
-
-    pattern = @options[:recursive] ? '**/*' : '*'
-    @directory.glob(pattern).select do |file|
-      file.file? && VIDEO_EXTENSIONS.include?(file.extname.downcase)
-    end
-  end
-
-  def process_video_file(file_path)
-    puts "Processing: #{file_path.basename}"
-
-    begin
-      video_info = extract_video_info(file_path)
-
-      if should_skip_hevc?(video_info)
-        puts "  Skipping HEVC file: #{file_path.basename}"
-        return
-      end
-
-      conversion_result = convert_with_tomp4(file_path, video_info)
-
-      if conversion_result[:success]
-        puts "  Converted: #{file_path.basename}"
-      else
-        puts "  Conversion failed: #{file_path.basename}"
-      end
-
-    rescue => e
-      puts "  Error processing #{file_path.basename}: #{e.message}"
-    end
-  end
-
-  def extract_video_info(file_path)
-    movie = FFMPEG::Movie.new(file_path.to_s)
-
-    {
-      filename: file_path.basename.to_s,
-      codec: movie.video_codec || "unknown",
-      width: movie.width,
-      height: movie.height,
-      resolution: "#{movie.width}x#{movie.height}",
-      filesize: file_path.size
-    }
-  end
-
-  def is_hevc_codec?(codec)
-    return false unless codec
-
-    HEVC_CODECS.any? { |hevc_codec| codec.downcase.include?(hevc_codec) }
-  end
-
-  def should_skip_hevc?(video_info)
-    return false unless is_hevc_codec?(video_info[:codec])
-
-    width_shrinks  = @options[:width]  && video_info[:width]  && @options[:width]  < video_info[:width]
-    height_shrinks = @options[:height] && video_info[:height] && @options[:height] < video_info[:height]
-
-    !(width_shrinks || height_shrinks)
-  end
-
-  VALIDATION_RULES = [
-    {
-      name: :min_filesize,
-      skip_if: :ignore_too_small_result,
-      check: ->(path, _info, _ctx) {
-        size = path.size
-        size < 1024 * 1024 ? "Converted file too small (#{size} bytes)" : :ok
-      }
-    },
-    {
-      name: :hevc_codec,
-      check: ->(_path, info, ctx) {
-        ctx.send(:is_hevc_codec?, info[:codec]) ? :ok : "Converted file is not HEVC (codec: #{info[:codec]})"
-      }
-    },
-    {
-      name: :valid_duration,
-      check: ->(path, _info, _ctx) {
-        begin
-          movie = FFMPEG::Movie.new(path.to_s)
-          (movie.duration.nil? || movie.duration <= 0) ? "Invalid video duration" : :ok
-        rescue => e
-          "Could not read video metadata: #{e.message}"
-        end
-      }
-    }
-  ].freeze
-
-  def validate_converted_file(_original_path, converted_path, _source_info, converted_info)
-    return false unless converted_path.exist?
-
-    VALIDATION_RULES.each do |rule|
-      next if rule[:skip_if] && @options[rule[:skip_if]]
-
-      result = rule[:check].call(converted_path, converted_info, self)
-      next if result == :ok
-
-      puts "    Validation failed: #{result}"
-      return false
-    end
-
-    puts "    Validation passed"
-    true
-  end
-
-  MAX_NAS_ATTEMPTS = 3
-
-  # Moves the locally-transcoded file (source_temp, on fast local storage) onto
-  # the destination filesystem safely, even when that destination is a flaky
-  # network mount (AFP/SMB) whose flush/close can fail with EINVAL.
-  #
-  # Strategy: copy into a sibling ".partial-<pid>" file *on the destination*, then
-  # verify it actually landed intact, then promote with a same-filesystem rename
-  # (atomic, no data streaming, so it cannot half-write). The original is only
-  # ever removed/overwritten once a verified good copy exists on the destination.
-  # Any failure returns false with the original left completely untouched.
-  def promote_to_destination(source_temp, target_path, delete_original:)
-    staging_path = target_path.dirname / ".#{target_path.basename}.partial-#{Process.pid}"
-
-    attempts = 0
-    begin
-      attempts += 1
-      staging_path.delete if staging_path.exist?
-      FileUtils.cp(source_temp.to_s, staging_path.to_s)
-
-      unless staged_file_ok?(staging_path, source_temp)
-        raise "staged copy did not land intact on destination"
-      end
-    rescue => e
-      if attempts < MAX_NAS_ATTEMPTS
-        puts "    Destination write attempt #{attempts} failed (#{e.message}) - retrying..."
-        sleep(2**attempts)
-        retry
-      end
-      puts "  Destination write failed after #{attempts} attempts (#{e.message}) - original left untouched, skipping"
-      staging_path.delete if staging_path.exist?
-      return false
-    end
-
-    # Same-filesystem rename: atomic, and the only step that touches the target.
-    File.rename(staging_path.to_s, target_path.to_s)
-    delete_original.delete if delete_original && delete_original.exist? && delete_original != target_path
-    true
-  rescue => e
-    puts "  Promotion failed (#{e.message}) - original left untouched, skipping"
-    staging_path.delete if staging_path.exist?
-    false
-  end
-
-  # Confirms a file copied to a (possibly flaky) network destination is complete:
-  # exact byte-for-byte size match with the source, plus a metadata read-back so a
-  # truncated/corrupt flush is caught before we promote it over the original.
-  def staged_file_ok?(staging_path, source_temp)
-    return false unless staging_path.exist?
-
-    if staging_path.size != source_temp.size
-      puts "    Staged file size mismatch (#{source_temp.size} -> #{staging_path.size} bytes)"
-      return false
-    end
-
-    movie = FFMPEG::Movie.new(staging_path.to_s)
-    if movie.duration.nil? || movie.duration <= 0
-      puts "    Staged file is not a readable video"
-      return false
-    end
-
-    true
-  rescue => e
-    puts "    Staged-file verification error: #{e.message}"
-    false
-  end
-
-  def convert_with_tomp4(file_path, source_info)
-    tomp4_script = Pathname.new(SCRIPT_DIR) / "tomp4"
-
-    unless tomp4_script.exist?
-      puts "  Error: tomp4 script not found at #{tomp4_script}"
-      return { success: false, converted_info: nil }
-    end
-
-    Dir.mktmpdir("video_converter_") do |temp_dir|
-      temp_output_path = Pathname.new(temp_dir) / "#{file_path.basename.sub_ext('.mp4')}"
-
-      args = []
-      args << "--width" << @options[:width].to_s if @options[:width]
-      args << "--height" << @options[:height].to_s if @options[:height]
-      args << "--quality" << @options[:quality].to_s if @options[:quality]
-      args << "--overwrite" if @options[:overwrite]
-      args << "--verbose" if @options[:verbose]
-      args << "--output" << temp_output_path.to_s
-      args << file_path.to_s
-
-      puts "  Debug - Args array: #{args.inspect}" if @options[:verbose]
-      puts "  Debug - Temp output path: #{temp_output_path}" if @options[:verbose]
-      puts "  Debug - tomp4 script: #{tomp4_script}" if @options[:verbose]
-
-      begin
-        exit_status = nil
-        Open3.popen2e(tomp4_script.to_s, *args) do |stdin, stdout_and_stderr, wait_thread|
-          stdin.close
-          stdout_and_stderr.each_line { |line| puts "    #{line.chomp}" }
-          exit_status = wait_thread.value.exitstatus
-        end
-
-        if exit_status == 0
-          converted_info = nil
-
-          if temp_output_path.exist?
-            converted_info = extract_video_info(temp_output_path)
-            converted_size = temp_output_path.size
-            original_size = file_path.size
-
-            if converted_size >= original_size
-              puts "  Skipped: converted file not smaller than original (#{original_size} -> #{converted_size} bytes) - discarding"
-              converted_info[:filename] = file_path.basename.to_s
-              converted_info[:filesize] = original_size
-            elsif validate_converted_file(file_path, temp_output_path, source_info, converted_info)
-              target_path = file_path.sub_ext('.mp4')
-              if promote_to_destination(temp_output_path, target_path, delete_original: file_path)
-                converted_info[:filename] = target_path.basename.to_s
-                converted_info[:filesize] = target_path.size
-                puts "  Replaced original with converted file: #{target_path.basename}"
-              else
-                # Destination write failed; original is untouched. Report as a
-                # no-op for this file and move on.
-                converted_info[:filename] = file_path.basename.to_s
-                converted_info[:filesize] = original_size
-              end
-            else
-              final_output_path = file_path.sub_ext('.converted.mp4')
-              if promote_to_destination(temp_output_path, final_output_path, delete_original: nil)
-                converted_info[:filename] = final_output_path.basename.to_s
-                converted_info[:filesize] = final_output_path.size
-                puts "  Validation failed - kept converted file as: #{final_output_path.basename}"
-              end
-            end
-          end
-
-          { success: true, converted_info: converted_info }
-        else
-          puts "  tomp4 exited with status #{exit_status}"
-          { success: false, converted_info: nil }
-        end
-      rescue => e
-        puts "  Error executing tomp4: #{e.message}"
-        { success: false, converted_info: nil }
-      end
-    end
-  end
-end
+require File.expand_path('../lib/video_tools', SCRIPT_DIR)
 
 opts = Slop.parse do |o|
   o.banner = 'Usage: video-converter [options] <directory>'
@@ -314,40 +21,37 @@ opts = Slop.parse do |o|
   o.on '--help', 'Show this help message'
 end
 
-if __FILE__ == $0
-  if opts.help?
-    puts opts
-    exit 0
-  end
-
-  if opts.quality? && !opts[:quality].between?(0, 51)
-    warn "Error: --quality must be between 0 and 51 (got #{opts[:quality]})"
-    exit 1
-  end
-
-  if opts.arguments.empty?
-    puts opts
-    puts "\nError: Directory argument is required"
-    exit 1
-  end
-
-  directory = opts.arguments[0]
-
-  unless Dir.exist?(directory)
-    puts "Error: Directory '#{directory}' does not exist"
-    exit 1
-  end
-
-  options = {
-    width: opts[:width],
-    height: opts[:height],
-    quality: opts[:quality],
-    overwrite: opts.overwrite?,
-    recursive: opts.recursive?,
-    verbose: opts.verbose?,
-    ignore_too_small_result: opts.ignore_too_small_result?
-  }
-
-  converter = VideoConverter.new(directory, options)
-  converter.process_directory
+if opts.help?
+  puts opts
+  exit 0
 end
+
+if opts.quality? && !opts[:quality].between?(0, 51)
+  warn "Error: --quality must be between 0 and 51 (got #{opts[:quality]})"
+  exit 1
+end
+
+if opts.arguments.empty?
+  puts opts
+  puts "\nError: Directory argument is required"
+  exit 1
+end
+
+directory = opts.arguments[0]
+
+unless Dir.exist?(directory)
+  puts "Error: Directory '#{directory}' does not exist"
+  exit 1
+end
+
+puts "\n\nNo HandBrakeCLI found - only --passthrough and HEVC remux will work.\n\n" unless VideoTools::HandBrake.available?
+
+VideoTools::DirectoryConverter.new(directory, {
+  width: opts[:width],
+  height: opts[:height],
+  quality: opts[:quality],
+  overwrite: opts.overwrite?,
+  recursive: opts.recursive?,
+  verbose: opts.verbose?,
+  ignore_too_small_result: opts.ignore_too_small_result?
+}).process_directory

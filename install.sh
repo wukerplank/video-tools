@@ -130,6 +130,9 @@ cp -p "$SOURCE_DIR/Gemfile" "$SHARE_DIR/"
 cp -p "$SOURCE_DIR/libexec/video-converter" "$SHARE_DIR/libexec/"
 cp -p "$SOURCE_DIR/libexec/tomp4"           "$SHARE_DIR/libexec/"
 cp -p "$SOURCE_DIR/libexec/UserPresets.json" "$SHARE_DIR/libexec/"
+# Replace lib/ wholesale so files removed upstream do not linger.
+rm -rf "$SHARE_DIR/lib"
+cp -pR "$SOURCE_DIR/lib" "$SHARE_DIR/lib"
 chmod 755 "$SHARE_DIR/libexec/video-converter" "$SHARE_DIR/libexec/tomp4"
 
 # 8. Bundle install
@@ -137,6 +140,7 @@ info "Installing Ruby gems into $SHARE_DIR/vendor/bundle …"
 (
   cd "$SHARE_DIR"
   bundle config set --local path "vendor/bundle"
+  bundle config set --local without "test"
   bundle install --quiet
 )
 
